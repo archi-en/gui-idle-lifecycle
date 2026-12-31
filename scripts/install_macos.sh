@@ -68,6 +68,7 @@ plutil -lint "$PLIST" >/dev/null
 echo "[4/4] restarting LaunchAgent"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 sleep 1
+launchctl enable "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 sleep 2
 launchctl print "gui/$(id -u)/$LABEL" | grep -E 'state =|last exit code' | head -3 || true
