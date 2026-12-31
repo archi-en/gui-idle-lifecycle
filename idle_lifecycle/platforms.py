@@ -6,7 +6,6 @@ import glob
 import os
 import plistlib
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -19,8 +18,12 @@ IS_LINUX = sys.platform.startswith("linux")
 
 HID_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
 MAC_ASSERT_RE = re.compile(
-    r"pid\s+\d+\(([^)]+)\):.*?(PreventUserIdleDisplaySleep|PreventUserIdleSystemSleep|NoIdleSleep).*?named:\s*\"([^\"]*)\""
+    r"pid\s+\d+\((.+)\):.*?(PreventUserIdleDisplaySleep|PreventUserIdleSystemSleep|NoIdleSleep).*?named:\s*\"([^\"]*)\""
 )
+
+
+class PlatformError(RuntimeError):
+    pass
 
 
 def default_state_dir() -> Path:
@@ -100,7 +103,14 @@ def _win_hid_idle() -> float | None:
         return None
 
 
+def _linux_wayland() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+
+
 def _linux_xprintidle() -> float | None:
+    if _linux_wayland():
+        # xprintidle via XWayland does not reflect native Wayland input.
+        return None
     exe = shutil.which("xprintidle")
     if not exe or not os.environ.get("DISPLAY"):
         return None
@@ -123,12 +133,33 @@ def _command_idle(command) -> float | None:
         argv = list(command)
         shell = False
     try:
-        out = subprocess.run(argv, shell=shell, capture_output=True, text=True, timeout=10)
+        out = subprocess.run(
+            argv, shell=shell, capture_output=True, text=True, timeout=10,
+            stdin=subprocess.DEVNULL,
+        )
         if out.returncode == 0:
             return float(out.stdout.strip().splitlines()[-1])
     except Exception:
         pass
     return None
+
+
+def idle_source_available(config: dict) -> bool:
+    """Cheap probe without executing configured commands."""
+    source = str(config.get("idle_source", "auto")).lower()
+    if source in ("none", "disabled", "never"):
+        return False
+    if source == "command":
+        return bool(config.get("idle_command"))
+    if source not in ("auto", "hid"):
+        return False
+    if IS_MAC:
+        return True
+    if IS_WIN:
+        return _win_session_id() != 0
+    if IS_LINUX:
+        return not _linux_wayland() and bool(os.environ.get("DISPLAY")) and bool(shutil.which("xprintidle"))
+    return False
 
 
 def idle_seconds(config: dict) -> float | None:
@@ -146,7 +177,7 @@ def idle_seconds(config: dict) -> float | None:
         return min(candidates) if candidates else None
     if IS_WIN:
         if _win_session_id() == 0:
-            # Windows services run in session 0 and cannot observe interactive input.
+            # Session 0 (Windows service / NSSM) cannot observe interactive input.
             return None
         return _win_hid_idle()
     if IS_LINUX:
@@ -170,33 +201,87 @@ def screen_locked() -> bool:
 
 # ------------------------------------------------------------ process helpers
 
-def list_processes() -> list[tuple[int, str]]:
-    """Return (pid, executable-or-image-name) pairs for all processes."""
+def _linux_processes() -> list[tuple[int, str]] | None:
     procs: list[tuple[int, str]] = []
+    try:
+        proc = Path("/proc")
+        if not proc.is_dir():
+            return None
+        uid = os.getuid()
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                exe = os.readlink(entry / "exe")
+            except OSError:
+                try:
+                    exe = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    continue
+            procs.append((int(entry.name), exe))
+        return procs
+    except Exception:
+        return None
+
+
+def list_processes() -> list[tuple[int, str]] | None:
+    """Return (pid, executable-or-image-name) pairs for the current user/session, or None on failure."""
+    if IS_LINUX:
+        return _linux_processes()
     if IS_WIN:
+        procs: list[tuple[int, str]] = []
         try:
-            out = subprocess.run(
-                ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10
-            ).stdout
+            args = ["tasklist", "/FO", "CSV", "/NH"]
+            sid = _win_session_id()
+            if sid is not None:
+                args = ["tasklist", "/FI", f"SESSION eq {sid}", "/FO", "CSV", "/NH"]
+            r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+            if r.returncode != 0:
+                return None
             import csv
-            for row in csv.reader(out.splitlines()):
+            for row in csv.reader(r.stdout.splitlines()):
                 if len(row) >= 2 and row[1].strip().isdigit():
                     procs.append((int(row[1]), row[0]))
+            return procs
         except Exception:
-            pass
-    else:
-        try:
-            out = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
-            for line in out.splitlines():
-                stripped = line.strip()
-                if not stripped:
+            return None
+    procs = []
+    try:
+        exe = shutil.which("ps") or "/bin/ps"
+        r = subprocess.run([exe, "-axo", "uid=,pid=,comm="], capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            return None
+        uid = os.getuid()
+        for line in r.stdout.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                if int(parts[0]) != uid:
                     continue
-                parts = stripped.split(None, 1)
-                if len(parts) == 2 and parts[0].isdigit():
-                    procs.append((int(parts[0]), parts[1].strip()))
-        except Exception:
-            pass
-    return procs
+                procs.append((int(parts[1]), parts[2].strip()))
+        return procs
+    except Exception:
+        return None
+
+
+_proc_cache: tuple[float, list[tuple[int, str]]] | None = None
+
+
+def _cached_processes(ttl: float) -> list[tuple[int, str]]:
+    global _proc_cache
+    now = time.time()
+    if _proc_cache is None or now - _proc_cache[0] > ttl:
+        procs = list_processes()
+        if procs is None:
+            raise PlatformError("process enumeration failed")
+        _proc_cache = (now, procs)
+    return _proc_cache[1]
+
+
+def clear_process_cache() -> None:
+    global _proc_cache
+    _proc_cache = None
 
 
 def is_running(app: dict) -> bool:
@@ -222,31 +307,19 @@ def is_running(app: dict) -> bool:
     return False
 
 
-_proc_cache: tuple[float, list[tuple[int, str]]] | None = None
-
-
-def _cached_processes(ttl: float) -> list[tuple[int, str]]:
-    global _proc_cache
-    now = time.time()
-    if _proc_cache is None or now - _proc_cache[0] > ttl:
-        _proc_cache = (now, list_processes())
-    return _proc_cache[1]
-
-
-def clear_process_cache() -> None:
-    global _proc_cache
-    _proc_cache = None
-
-
-def guard_owners() -> set[str]:
-    """Processes holding sleep/display/media assertions (calls, video playback). macOS only."""
-    owners: set[str] = set()
+def guard_owners() -> set[str] | None:
+    """Processes holding sleep/display/media assertions (calls, video playback). macOS only.
+    Returns None when the assertion state cannot be determined (caller should fail closed)."""
     if not IS_MAC:
-        return owners
+        return set()
     try:
-        out = subprocess.run(["/usr/bin/pmset", "-g", "assertions"], capture_output=True, text=True, timeout=5).stdout
+        r = subprocess.run(["/usr/bin/pmset", "-g", "assertions"], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return None
+        out = r.stdout
     except Exception:
-        return owners
+        return None
+    owners: set[str] = set()
     for line in out.splitlines():
         m = MAC_ASSERT_RE.search(line)
         if m and m.group(1) != "powerd":
@@ -283,17 +356,34 @@ def launch(app: dict) -> tuple[bool, str]:
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 7  # SW_SHOWMINNOACTIVE: do not steal focus
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, startupinfo=si, close_fds=True,
                 creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
             )
         else:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True,
+                stderr=subprocess.PIPE, start_new_session=True,
             )
-        return True, "launched"
+        try:
+            rc = proc.wait(timeout=0.8)
+        except subprocess.TimeoutExpired:
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+            return True, "started"
+        if rc != 0:
+            err = ""
+            if proc.stderr is not None:
+                try:
+                    err = proc.stderr.read().decode("utf-8", "replace").strip()[:200]
+                except Exception:
+                    pass
+            return False, err or f"exit {rc}"
+        return True, "started"
     except Exception as exc:
         return False, str(exc)
 
@@ -305,9 +395,9 @@ def quit_app(app: dict) -> tuple[bool, str]:
     if isinstance(argv, str):
         argv = [argv]
     try:
-        r = subprocess.run(list(argv), capture_output=True, text=True, timeout=20)
+        r = subprocess.run(list(argv), capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
-            return False, (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            return False, (r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200]
         return True, "quit requested"
     except subprocess.TimeoutExpired:
         return False, "quit request timed out"
@@ -377,10 +467,7 @@ def _win_apps() -> list[dict]:
                      "Get-Process -Name 'firefox' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"],
         })
 
-    discord = _win_find(
-        r"%LOCALAPPDATA%\Discord\Update.exe",
-        r"%LOCALAPPDATA%\Discord\app-*\Discord.exe",
-    )
+    discord = _win_find(r"%LOCALAPPDATA%\Discord\Update.exe")
     if not discord:
         found = sorted(glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Discord\app-*\Discord.exe")))
         discord = found[-1] if found else None
@@ -398,6 +485,7 @@ def _win_apps() -> list[dict]:
 
 def default_config() -> dict:
     cfg = {
+        "enabled": True,
         "poll_seconds": 5,
         "active_threshold_seconds": 15,
         "idle_timeout_seconds": 1200,
@@ -408,6 +496,7 @@ def default_config() -> dict:
             "interval_seconds": 600,
             "branch": "main",
             "remote": "origin",
+            "repo_url": "",
         },
         "apps": [],
     }

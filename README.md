@@ -1,31 +1,45 @@
 # GUI Idle Lifecycle
 
 Input-driven lifecycle manager for desktop GUI apps on macOS, Windows and Linux
-(desktop, laptop or headless hosts).
+(desktop, laptop or headless hosts), with a FastAPI control router for OmniSpace /
+OmniWorkbench dashboards.
 
 - On the first keyboard/mouse input after an idle period, launch configured apps in
   the background (without stealing focus).
 - After a configurable idle timeout, quit configured apps gracefully (never SIGKILL;
-  apps that refuse to quit are left alone and logged).
-- On macOS, skip quitting apps that hold media/call/audio power assertions.
+  apps that refuse to quit are left alone and logged). Guarded apps (calls/media via
+  macOS power assertions) are skipped while the guard is active and retried later.
 - Never touches workers, model servers, web TTY (OmniWorkbench), remote desktop
   services or other background processes - only the `apps` list in the config.
-- Periodically checks its own managed git checkout and fast-forwards to the latest
-  `origin/main` (self-update via re-exec; config and state live outside the checkout).
+- Periodically checks its managed git mirror and atomically switches to a validated,
+  versioned release in `<state>/releases/`, then restarts itself (fast-forward only,
+  previous releases kept for rollback).
 
 ## Layout
 
 ```
-idle_lifecycle/          Python package (stdlib only)
-run_idle_lifecycle.py    launcher for LaunchAgent / Task Scheduler / systemd / SCM
+idle_lifecycle/          Python package (stdlib only; web.py needs FastAPI)
+  web.py                 optional FastAPI router for OmniSpace/OmniWorkbench admin
+run_idle_lifecycle.py    launcher for scripts/tests
 scripts/                 install/uninstall scripts per OS
-tests/                   unit tests (unittest)
+tests/                   unit tests (unittest; web tests need fastapi)
+docs/OMNISPACE_INTEGRATION.md
+```
+
+State directory layout (per user / per service install root):
+
+```
+<state>/config.json      user/service config (0600)
+<state>/state.json       cold/warm state (0600, atomic replace)
+<state>/request.json     dashboard manual actions: {"action":"wake"|"quit"}
+<state>/daemon.lock      single-instance daemon lock
+<state>/app/             git mirror checkout (never executed directly)
+<state>/releases/<...>/  validated extracted releases (current + previous kept)
+<state>/current.json     active release pointer (atomic replace)
+<state>/bootstrap.py     stable launcher used by launchd / Task / NSSM / systemd
 ```
 
 ## Install per machine
-
-The managed checkout lives under the per-user state directory, config and state sit
-next to it, and the daemon runs from that checkout so updates apply automatically.
 
 ### macOS - per-user LaunchAgent (interactive GUI session)
 
@@ -33,11 +47,11 @@ next to it, and the daemon runs from that checkout so updates apply automaticall
 ./scripts/install_macos.sh
 ```
 
-Installs `~/Library/LaunchAgents/com.havien.gui-idle-lifecycle.plist` with
-`KeepAlive`, running:
+Refuses to run as root. Installs `~/Library/LaunchAgents/com.havien.gui-idle-lifecycle.plist`
+(`KeepAlive: SuccessfulExit=false`), running:
 
 ```
-/usr/bin/python3 "<state>/app/run_idle_lifecycle.py" --config "<state>/config.json" run
+/usr/bin/python3 "<state>/bootstrap.py" --config "<state>/config.json" run
 ```
 
 - State dir: `~/Library/Application Support/gui-idle-lifecycle/`
@@ -48,26 +62,32 @@ Installs `~/Library/LaunchAgents/com.havien.gui-idle-lifecycle.plist` with
 Idle source: `HIDIdleTime` from IOHIDSystem and CoreGraphics combined session state
 (the fresher input wins, so Parsec/RustDesk-injected input is treated as activity).
 
-### Windows - logon Scheduled Task (desktop / RDP, default) or Service (headless)
+### Windows - Scheduled Task (desktop/RDP, default) or NSSM service (headless)
 
-Run in an elevated PowerShell from the repo root:
+Task mode (run as the **normal non-elevated** user; files under `%LOCALAPPDATA%`):
 
 ```powershell
-# Default: Scheduled Task at user logon (interactive session - required for HID idle)
 powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+```
 
-# Windows Service (session 0; headless boxes / auto-update; cannot see interactive input)
+Required for interactive HID idle detection (desktop or RDP session). Stops any
+previous task instance before re-registering; restart-on-failure is configured.
+
+Service mode (run **elevated**; NSSM required; files under
+`%ProgramData%\gui-idle-lifecycle` with admin-only write ACLs):
+
+```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1 -Mode Service
 ```
 
-- Default config: Microsoft Edge, Firefox, Discord (detected install paths)
-- State dir: `%LOCALAPPDATA%\gui-idle-lifecycle\`
-- Log: `%LOCALAPPDATA%\gui-idle-lifecycle\gui-idle-lifecycle.log`
-- Uninstall: `scripts\uninstall_windows.ps1 [-Purge]`
+NSSM installs `GuiIdleLifecycle` with `AppExit Default Restart` so self-updates
+(exit 75) restart the service automatically. NSSM/Windows services run in session 0
+and cannot observe interactive keyboard/mouse input, so this mode is for headless
+hosts: self-update plus `idle_source: command` custom signals. Use Task mode for
+desktop/RDP app wake+sleep.
 
-A Windows service runs in session 0 and cannot observe interactive keyboard/mouse
-idle, so **use Task mode for desktop/RDP app wake+sleep**; use Service mode only for
-headless hosts (self-update + command-based idle source).
+Uninstall: `scripts\uninstall_windows.ps1 [-Purge]` (stops task/service and waits
+before removing).
 
 ### Linux - systemd user service
 
@@ -75,15 +95,18 @@ headless hosts (self-update + command-based idle source).
 ./scripts/install_linux.sh
 ```
 
-Uses `xprintidle` when `DISPLAY` is available; otherwise `idle_source=auto` yields no
-input source and the daemon only keeps itself updated. Configure `idle_source: command`
-with an `idle_command` that prints seconds since last activity for headless/custom
-setups. On a headless host with no GUI apps, set `"apps": []`.
+Refuses root; resolves absolute `python3`; sets unit `DISPLAY`/`XAUTHORITY` from the
+installer environment and restarts the unit on reinstall. Uses `xprintidle` for X11
+when available. Wayland is detected and treated as unsupported (no false XWayland
+idle values) - use `idle_source: command`. Headless hosts without a display or
+`xprintidle` get no input source (daemon still runs and self-updates). Uninstall:
+`./scripts/uninstall_linux.sh [--purge]`.
 
 ## Config (`config.json`)
 
 ```json
 {
+  "enabled": true,
   "poll_seconds": 5,
   "active_threshold_seconds": 15,
   "idle_timeout_seconds": 1200,
@@ -93,7 +116,8 @@ setups. On a headless host with no GUI apps, set `"apps": []`.
     "enabled": true,
     "interval_seconds": 600,
     "branch": "main",
-    "remote": "origin"
+    "remote": "origin",
+    "repo_url": "https://github.com/archi-en/gui-idle-lifecycle"
   },
   "apps": [
     {
@@ -106,34 +130,67 @@ setups. On a headless host with no GUI apps, set `"apps": []`.
 }
 ```
 
-- `idle_source`: `auto` (macOS HID+CG, Windows `GetLastInputInfo`, Linux `xprintidle`),
-  `command` (uses `idle_command`, prints seconds as a number), `none` (daemon runs and
-  self-updates only).
-- `apps[].match`: absolute path prefixes on POSIX, or image names (e.g. `msedge.exe`)
-  on Windows.
-- `apps[].launch` / `apps[].quit`: argv arrays run by the daemon. Apps without `launch`
-  are only quit on idle; apps without `quit` are only launched on activity.
-- Config is re-read every poll, so edits apply without restart.
+Validation rules (invalid config is rejected; the daemon logs the error and keeps the
+last valid config):
+
+- `0 < active_threshold_seconds < idle_timeout_seconds`, `poll_seconds <= active_threshold_seconds`
+- `update` must be an object; `branch`/`remote` must be plain git ref/remote names;
+  `repo_url`, when set, must match the mirror's configured remote URL
+- `apps[].launch` / `quit` are argv string lists (no shell string); `idle_source=command`
+  requires `idle_command` (string runs via shell, list runs directly)
+- `enabled: false` pauses actions while the daemon keeps running/self-updating
+
+`idle_source`: `auto` (macOS HID+CG, Windows `GetLastInputInfo`, Linux `xprintidle`),
+`hid`, `command`, `none`. Config is re-read every poll.
 
 ## CLI
 
 ```sh
-python3 run_idle_lifecycle.py --config <path> status
+python3 run_idle_lifecycle.py --config <path> status [--probe]
 python3 run_idle_lifecycle.py --config <path> once --dry-run
-python3 run_idle_lifecycle.py --config <path> init-config [--force]
+python3 run_idle_lifecycle.py --config <path> init-config [--force] [--branch B] [--repo-url U] [--idle-source S]
 python3 run_idle_lifecycle.py --config <path> update
+python3 run_idle_lifecycle.py --config <path> sync-release [--repo DIR] [--force]
 python3 run_idle_lifecycle.py --config <path> run [--dry-run] [--no-update]
 ```
 
+`status` does not execute `idle_command` unless `--probe` is passed.
+
 ## Self-update
 
-The daemon runs from the managed git checkout (`<state>/app`) and every
-`update.interval_seconds` (minimum 30s) runs `git fetch`, checks that the remote branch
-is a fast-forward of local `HEAD`, verifies the checkout is clean, and runs
-`git merge --ff-only`. On success on macOS/Linux/Task it `execv`s itself so the new
-code takes effect immediately. Config (`<state>/config.json`) and state
-(`<state>/state.json`) are outside the checkout and survive updates. On a Windows
-service the file update is applied on disk and takes effect at the next service start.
+The managed layout never executes the git checkout: `git fetch` fills a mirror, then
+`git archive <commit>` is extracted into `releases/<timestamp>-<sha>`, validated by
+running `run_idle_lifecycle.py --version` with the current Python, and only then is
+`current.json` atomically replaced. Previous releases are kept (last 3). Non-fast-
+forward updates, remote URL mismatch, invalid ref names, dirty/partial staging and
+failed validation are rejected without touching the active release. Git runs with
+terminal prompts disabled, stdin closed and redacted error logging.
+
+After a successful switch the daemon restarts: POSIX re-execs `bootstrap.py`;
+Windows exits with code 75 so Task Scheduler restart-on-failure / NSSM
+`AppExit Default Restart` starts the new release. Dashboard-triggered updates are
+picked up by the daemon on its next tick via `current.json`.
+
+Supervisor definitions (plist/Task/unit/NSSM registration) are not modified by
+self-update; rerun the installer if the launcher contract changes.
+
+## FastAPI / OmniSpace dashboard integration
+
+`idle_lifecycle.web.create_router()` exposes a control router for the existing
+OmniSpace / OmniWorkbench FastAPI admin:
+
+- `GET  /status` - mode, idle source/seconds, app running states, update/commit info
+- `GET  /logs?lines=N` - redacted tail of the lifecycle log
+- `GET  /config`, `PUT /config` - validated read/write of `config.json`
+- `POST /actions/{wake|quit}` - queued via `request.json`; daemon applies next tick
+- `POST /enabled` - pause/resume (`{"enabled": bool}`)
+- `POST /update` - manual fast-forward release check
+
+The daemon still runs in the interactive user session (LaunchAgent / Task); the
+dashboard router only touches shared files, so it works even when the FastAPI server
+itself runs as a system service without Aqua session access.
+
+See `docs/OMNISPACE_INTEGRATION.md` for the OmniSpace and OmniWorkbench wiring.
 
 ## Tests
 
