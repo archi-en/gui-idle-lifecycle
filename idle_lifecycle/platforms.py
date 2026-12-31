@@ -362,27 +362,35 @@ def launch(app: dict) -> tuple[bool, str]:
                 creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
             )
         else:
-            proc = subprocess.Popen(
-                list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE, start_new_session=True,
-            )
+            import tempfile
+            errfile = tempfile.TemporaryFile()
+            try:
+                proc = subprocess.Popen(
+                    list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=errfile, start_new_session=True,
+                )
+            except Exception:
+                errfile.close()
+                raise
         try:
             rc = proc.wait(timeout=0.8)
         except subprocess.TimeoutExpired:
-            if proc.stderr is not None:
-                try:
-                    proc.stderr.close()
-                except Exception:
-                    pass
+            if not IS_WIN:
+                errfile.close()
             return True, "started"
         if rc != 0:
             err = ""
-            if proc.stderr is not None:
+            if not IS_WIN:
                 try:
-                    err = proc.stderr.read().decode("utf-8", "replace").strip()[:200]
+                    errfile.seek(0)
+                    err = errfile.read(2000).decode("utf-8", "replace").strip()[:200]
                 except Exception:
                     pass
+            if not IS_WIN:
+                errfile.close()
             return False, err or f"exit {rc}"
+        if not IS_WIN:
+            errfile.close()
         return True, "started"
     except Exception as exc:
         return False, str(exc)

@@ -38,6 +38,7 @@ if [ ! -f "$CONFIG" ]; then
     "$PYTHON" "$APP_DIR/run_idle_lifecycle.py" --config "$CONFIG" init-config \
         --branch "$BRANCH" --repo-url "$REPO_URL"
 fi
+chmod 600 "$CONFIG" 2>/dev/null || true
 "$PYTHON" "$APP_DIR/run_idle_lifecycle.py" --config "$CONFIG" sync-release --repo "$APP_DIR" --force
 [ -f "$BOOTSTRAP" ] || { echo "bootstrap missing after sync" >&2; exit 1; }
 

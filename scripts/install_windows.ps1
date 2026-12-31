@@ -80,6 +80,11 @@ if (-not (Test-Path $config)) {
     Invoke-Checked $python @($mirrorLauncher, "--config", $config, "init-config", "--branch", $Branch, "--repo-url", $RepoUrl) "init-config"
 }
 
+if ($Mode -eq "Service") {
+    & icacls $config /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:R" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $config" }
+}
+
 Write-Host "[3/5] deploying managed release"
 Invoke-Checked $python @($mirrorLauncher, "--config", $config, "sync-release", "--repo", $appDir, "--force") "sync-release"
 if (-not (Test-Path $bootstrap)) { throw "bootstrap missing after sync-release" }
