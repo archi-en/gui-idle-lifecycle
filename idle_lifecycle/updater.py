@@ -186,8 +186,12 @@ def deploy_release(state_dir: Path, repo_dir: Path, commit: str, log,
 
     current = {"commit": commit, "release": f"releases/{release_name}",
                "updated_at": int(time.time())}
-    _atomic_write_json(state_dir / "current.json", current)
-    ensure_bootstrap(state_dir)
+    try:
+        ensure_bootstrap(state_dir)
+        _atomic_write_json(state_dir / "current.json", current)
+    except OSError as exc:
+        log(f"update: failed to activate release: {exc}")
+        return False
     _prune_releases(releases, release_name, keep)
     return True
 

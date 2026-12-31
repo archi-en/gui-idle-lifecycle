@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from . import __version__, platforms, updater
@@ -149,8 +150,12 @@ def cmd_run(args) -> int:
     result = {"code": 0}
 
     def target():
-        result["code"] = _daemon_loop(config, log, stop_event, dry_run=args.dry_run,
-                                       no_update=args.no_update)
+        try:
+            result["code"] = _daemon_loop(config, log, stop_event, dry_run=args.dry_run,
+                                           no_update=args.no_update)
+        except BaseException:
+            log(f"daemon crashed:\n{traceback.format_exc()}")
+            result["code"] = 1
 
     thread = threading.Thread(target=target, daemon=False)
     thread.start()
