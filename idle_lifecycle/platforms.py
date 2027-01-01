@@ -446,34 +446,58 @@ def _win_find(*candidates: str) -> str | None:
     return None
 
 
+def _win_gui_app(name: str, match: str, launch: list[str], quit_process: str) -> dict:
+    quit_cmd = (
+        f"Get-Process -Name '{quit_process}' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.MainWindowHandle -ne 0 } | "
+        "ForEach-Object { [void]$_.CloseMainWindow() }"
+    )
+    return {
+        "name": name,
+        "match": [match],
+        "launch": launch,
+        "quit": ["powershell", "-NoProfile", "-NonInteractive", "-Command", quit_cmd],
+    }
+
+
 def _win_apps() -> list[dict]:
     apps: list[dict] = []
 
-    edge = _win_find(
-        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
-        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
-    )
-    if edge:
-        apps.append({
-            "name": "Microsoft Edge",
-            "match": ["msedge.exe"],
-            "launch": [edge],
-            "quit": ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                     "Get-Process -Name 'msedge' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"],
-        })
+    def add(name: str, match: str, candidates: tuple[str, ...], quit_process: str) -> None:
+        exe = _win_find(*candidates)
+        if exe:
+            apps.append(_win_gui_app(name, match, [exe], quit_process))
 
-    firefox = _win_find(
-        r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
-        r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+    add(
+        "Microsoft Edge",
+        "msedge.exe",
+        (
+            r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+            r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+        ),
+        "msedge",
     )
-    if firefox:
-        apps.append({
-            "name": "Firefox",
-            "match": ["firefox.exe"],
-            "launch": [firefox],
-            "quit": ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                     "Get-Process -Name 'firefox' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"],
-        })
+
+    add(
+        "Google Chrome",
+        "chrome.exe",
+        (
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        ),
+        "chrome",
+    )
+
+    add(
+        "Firefox",
+        "firefox.exe",
+        (
+            r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+            r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+        ),
+        "firefox",
+    )
 
     discord = _win_find(r"%LOCALAPPDATA%\Discord\Update.exe")
     if not discord:
@@ -481,13 +505,48 @@ def _win_apps() -> list[dict]:
         discord = found[-1] if found else None
     if discord:
         launch = [discord, "--processStart", "Discord.exe"] if discord.lower().endswith("update.exe") else [discord]
-        apps.append({
-            "name": "Discord",
-            "match": ["Discord.exe"],
-            "launch": launch,
-            "quit": ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                     "Get-Process -Name 'Discord' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"],
-        })
+        apps.append(_win_gui_app("Discord", "Discord.exe", launch, "Discord"))
+
+    add(
+        "KakaoTalk",
+        "KakaoTalk.exe",
+        (
+            r"%ProgramFiles(x86)%\Kakao\KakaoTalk\KakaoTalk.exe",
+            r"%ProgramFiles%\Kakao\KakaoTalk\KakaoTalk.exe",
+        ),
+        "KakaoTalk",
+    )
+
+    add(
+        "Notion",
+        "Notion.exe",
+        (
+            r"%LOCALAPPDATA%\Programs\Notion\Notion.exe",
+            r"%ProgramFiles%\Notion\Notion.exe",
+        ),
+        "Notion",
+    )
+
+    add(
+        "Visual Studio Code",
+        "Code.exe",
+        (
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+        ),
+        "Code",
+    )
+
+    add(
+        "Steam",
+        "steam.exe",
+        (
+            r"%ProgramFiles(x86)%\Steam\steam.exe",
+            r"%ProgramFiles%\Steam\steam.exe",
+        ),
+        "steam",
+    )
+
     return apps
 
 

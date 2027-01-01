@@ -236,6 +236,41 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(cfg["enabled"])
 
 
+class WindowsDefaultAppsTests(unittest.TestCase):
+    def test_win_apps_detects_common_gui_apps(self):
+        resolved = {
+            r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe": r"C:\Edge\msedge.exe",
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe": r"C:\Chrome\chrome.exe",
+            r"%ProgramFiles%\Mozilla Firefox\firefox.exe": r"C:\Firefox\firefox.exe",
+            r"%LOCALAPPDATA%\Discord\Update.exe": r"C:\Discord\Update.exe",
+            r"%ProgramFiles(x86)%\Kakao\KakaoTalk\KakaoTalk.exe": r"C:\Kakao\KakaoTalk.exe",
+            r"%LOCALAPPDATA%\Programs\Notion\Notion.exe": r"C:\Notion\Notion.exe",
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe": r"C:\VSCode\Code.exe",
+            r"%ProgramFiles(x86)%\Steam\steam.exe": r"C:\Steam\steam.exe",
+        }
+
+        def fake_find(*candidates):
+            return next((resolved[c] for c in candidates if c in resolved), None)
+
+        with mock.patch.object(platforms, "_win_find", side_effect=fake_find):
+            apps = platforms._win_apps()
+
+        by_name = {app["name"]: app for app in apps}
+        self.assertEqual(set(by_name), {
+            "Microsoft Edge", "Google Chrome", "Firefox", "Discord", "KakaoTalk",
+            "Notion", "Visual Studio Code", "Steam",
+        })
+        self.assertEqual(by_name["Google Chrome"]["match"], ["chrome.exe"])
+        self.assertEqual(by_name["Google Chrome"]["launch"], [r"C:\Chrome\chrome.exe"])
+        self.assertIn("'chrome'", by_name["Google Chrome"]["quit"][-1])
+        self.assertIn("CloseMainWindow", by_name["Google Chrome"]["quit"][-1])
+        self.assertEqual(by_name["Discord"]["launch"], [r"C:\Discord\Update.exe", "--processStart", "Discord.exe"])
+        self.assertEqual(by_name["KakaoTalk"]["match"], ["KakaoTalk.exe"])
+        self.assertEqual(by_name["Notion"]["match"], ["Notion.exe"])
+        self.assertEqual(by_name["Visual Studio Code"]["match"], ["Code.exe"])
+        self.assertEqual(by_name["Steam"]["launch"], [r"C:\Steam\steam.exe"])
+
+
 class UpdaterTests(unittest.TestCase):
     def _git(self, cwd, *args):
         return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
