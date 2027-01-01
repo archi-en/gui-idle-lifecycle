@@ -224,7 +224,8 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "config.json"
             write_config(p, validate_config(make_cfg()))
-            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+            if not platforms.IS_WIN:
+                self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(p.read_text())["poll_seconds"], 5)
 
     def test_default_config_has_apps_key(self):

@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__, platforms, updater
-from .core import ConfigError, DEFAULTS, Lifecycle, load_config, read_raw_config, validate_config, write_config
+from .core import ConfigError, DEFAULTS, Lifecycle, chmod_fd, load_config, read_raw_config, validate_config, write_config
 
 SECRET_RE = re.compile(r"([?&](?:token|resume|pt|key|password|secret)=)[^\s&\"']+", re.IGNORECASE)
 
@@ -123,7 +123,7 @@ class IdleLifecycleController:
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, tmp = tempfile.mkstemp(prefix=".request-", suffix=".tmp", dir=str(self.state_dir))
         try:
-            os.fchmod(fd, 0o600)
+            chmod_fd(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump({"action": action, "requested_at": int(time.time())}, fh)
             os.replace(tmp, self.request_path)

@@ -173,12 +173,19 @@ def load_config(path: Path, fallback: dict | None = None) -> dict:
         raise
 
 
+def chmod_fd(fd: int, mode: int) -> None:
+    """Restrict an open temp file; os.fchmod does not exist on Windows (ACLs apply there)."""
+    fchmod = getattr(os, "fchmod", None)
+    if fchmod is not None:
+        fchmod(fd, mode)
+
+
 def write_config(path: Path, cfg: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(path.parent))
     try:
-        os.fchmod(fd, 0o600)
+        chmod_fd(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(validate_config(cfg), fh, indent=2)
             fh.write("\n")
@@ -244,7 +251,7 @@ class Lifecycle:
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=str(self.state_dir))
         try:
-            os.fchmod(fd, 0o600)
+            chmod_fd(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(state, fh, indent=2)
                 fh.write("\n")

@@ -14,6 +14,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from .core import chmod_fd
+
 GIT_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GCM_INTERACTIVE": "never",
@@ -99,7 +101,7 @@ def _atomic_write_json(path: Path, data: dict, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(path.parent))
     try:
-        os.fchmod(fd, mode)
+        chmod_fd(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
             fh.write("\n")
