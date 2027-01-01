@@ -107,7 +107,8 @@ if ($Mode -eq "Service") {
         }
         Invoke-Checked $nssmExe @("remove", $ServiceName, "confirm") "nssm remove existing service"
     }
-    $params = "`"$bootstrap`" --config `"$config`" run"
+    $logFile = Join-Path $InstallDir "gui-idle-lifecycle.log"
+    $params = "`"$bootstrap`" --config `"$config`" --log `"$logFile`" run"
     Invoke-Checked $nssmExe @("install", $ServiceName, $python, $params) "nssm install"
     Invoke-Checked $nssmExe @("set", $ServiceName, "AppDirectory", $InstallDir) "nssm AppDirectory"
     Invoke-Checked $nssmExe @("set", $ServiceName, "Start", "SERVICE_AUTO_START") "nssm Start"
@@ -133,7 +134,8 @@ if ($Mode -eq "Service") {
             Start-Sleep -Milliseconds 500
         }
     }
-    $arguments = "`"$bootstrap`" --config `"$config`" run"
+    $logFile = Join-Path $InstallDir "gui-idle-lifecycle.log"
+    $arguments = "`"$bootstrap`" --config `"$config`" --log `"$logFile`" run"
     $action = New-ScheduledTaskAction -Execute $pythonw -Argument $arguments -WorkingDirectory $InstallDir
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited

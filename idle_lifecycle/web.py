@@ -38,7 +38,13 @@ class IdleLifecycleController:
                  log_path: Path | None = None):
         self.state_dir = Path(state_dir or platforms.default_state_dir())
         self.config_path = Path(config_path or self.state_dir / "config.json")
-        self.log_path = Path(log_path or platforms.default_log_path())
+        if log_path is not None:
+            self.log_path = Path(log_path)
+        elif platforms.IS_WIN:
+            # Keep daemon and dashboard log paths identical for Task and ProgramData installs.
+            self.log_path = self.state_dir / "gui-idle-lifecycle.log"
+        else:
+            self.log_path = platforms.default_log_path()
         self.state_path = self.state_dir / "state.json"
         self.request_path = self.state_dir / "request.json"
 
